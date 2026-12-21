@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pop Sauce Bot · Réglages</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f2f5; --card: #ffffff; --text: #231d24; --muted: #6d6470;
+    --track: #e2dde4; --accent: #7a4f76; --accent-soft: #c9a9c5; --ok: #2f7d4f; --err: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #18141a; --card: #231e25; --text: #f1ecf2; --muted: #a59aa8;
+            --track: #3a333d; --accent: #c58fbf; --accent-soft: #6e4b6a; --ok: #6fcf97; --err: #f2938c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg);
+         color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { width: min(460px, calc(100vw - 32px)); background: var(--card); border-radius: 14px; padding: 28px;
+         box-shadow: 0 1px 3px rgb(0 0 0 / .08), 0 8px 24px rgb(0 0 0 / .06); }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  .sub { margin: 0 0 28px; color: var(--muted); }
+  .values { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; }
+  .value { display: flex; flex-direction: column; }
+  .value:last-child { text-align: right; }
+  .value span { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .value output { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .slider { position: relative; height: 28px; }
+  .slider .track, .slider .range { position: absolute; top: 50%; height: 6px; margin-top: -3px; border-radius: 3px; }
+  .slider .track { left: 0; right: 0; background: var(--track); }
+  .slider .range { background: var(--accent); }
+  .slider input { position: absolute; inset: 0; width: 100%; margin: 0; background: none;
+                  pointer-events: none; -webkit-appearance: none; appearance: none; }
+  .slider input::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto; width: 22px; height: 22px;
+      border-radius: 50%; background: var(--card); border: 3px solid var(--accent); cursor: grab; }
+  .slider input::-moz-range-thumb { pointer-events: auto; width: 16px; height: 16px; border-radius: 50%;
+      background: var(--card); border: 3px solid var(--accent); cursor: grab; }
+  .slider input:focus-visible::-webkit-slider-thumb { outline: 3px solid var(--accent-soft); outline-offset: 2px; }
+  .scale { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted);
+           font-variant-numeric: tabular-nums; }
+
+  .summary { margin: 24px 0 6px; }
+  .note { margin: 0; font-size: 13px; color: var(--muted); }
+  .status { height: 20px; margin-top: 18px; font-size: 13px; }
+  .status.ok { color: var(--ok); }
+  .status.err { color: var(--err); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pop Sauce Bot</h1>
+  <p class="sub">Délai avant de répondre, tiré au hasard à chaque question.</p>
+
+  <div class="values">
+    <div class="value"><span>Minimum</span><output id="minOut">–</output></div>
+    <div class="value"><span>Maximum</span><output id="maxOut">–</output></div>
+  </div>
+
+  <div class="slider">
+    <div class="track"></div>
+    <div class="range" id="range"></div>
+    <input type="range" id="min" min="0" max="30" step="0.5" aria-label="Délai minimum en secondes" disabled>
+    <input type="range" id="max" min="0" max="30" step="0.5" aria-label="Délai maximum en secondes" disabled>
+  </div>
+  <div class="scale"><span>0 s</span><span id="scaleMid">15 s</span><span id="scaleMax">30 s</span></div>
+
+  <p class="summary" id="summary">Chargement des réglages…</p>
+  <p class="note">Le délai est compté à partir de l'apparition de la question. Si la recherche prend plus longtemps,
+    le bot répond dès qu'il a trouvé. Un délai plus long que la manche fait arriver la réponse trop tard.</p>
+
+  <div class="status" id="status" role="status"></div>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const minInput = $('min'), maxInput = $('max');
+  const fmt = (v) => `${Number(v).toLocaleString('fr-FR')} s`;
+  let saveTimer = null;
+
+  function render() {
+    const min = Number(minInput.value), max = Number(maxInput.value), top = Number(minInput.max);
+    $('minOut').textContent = fmt(min);
+    $('maxOut').textContent = fmt(max);
+    $('range').style.left = `${(min / top) * 100}%`;
+    $('range').style.right = `${100 - (max / top) * 100}%`;
+    $('summary').textContent = min === max
+      ? `Le bot répond ${fmt(min)} après l'apparition de la question.`
+      : `Le bot répond entre ${fmt(min)} et ${fmt(max)} après l'apparition de la question.`;
+  }
+
+  function setStatus(text, kind) {
+    $('status').textContent = text;
+    $('status').className = `status ${kind || ''}`;
+  }
+
+  function onInput(event) {
+    // The two handles cannot cross: the one being moved pushes the other
+    if (Number(minInput.value) > Number(maxInput.value)) {
+      if (event.target === minInput) maxInput.value = minInput.value;
+      else minInput.value = maxInput.value;
+    }
+    render();
+    setStatus('Enregistrement…');
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 300);
+  }
+
+  async function save() {
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ minDelay: Number(minInput.value), maxDelay: Number(maxInput.value) })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+      setStatus('✓ Enregistré, appliqué dès la prochaine question', 'ok');
+    } catch (err) {
+      setStatus(`Échec de l'enregistrement : ${err.message}`, 'err');
+    }
+  }
+
+  async function load() {
+    try {
+      const res = await fetch('/api/settings');
+      const settings = await res.json();
+      for (const input of [minInput, maxInput]) { input.max = settings.maxAllowed; input.disabled = false; }
+      $('scaleMid').textContent = fmt(settings.maxAllowed / 2);
+      $('scaleMax').textContent = fmt(settings.maxAllowed);
+      minInput.value = settings.minDelay;
+      maxInput.value = settings.maxDelay;
+      render();
+    } catch (err) {
+      $('summary').textContent = 'Impossible de joindre le bot : est-il lancé ?';
+      setStatus(err.message, 'err');
+    }
+  }
+
+  minInput.addEventListener('input', onInput);
+  maxInput.addEventListener('input', onInput);
+  load();
+</script>
+</body>
+</html>

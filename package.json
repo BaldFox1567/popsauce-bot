@@ -4,6 +4,7 @@
   "description": "",
   "main": "src/app.js",
   "scripts": {
+    "start": "node src/app.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "author": "",
@@ -12,7 +13,6 @@
     "body-parser": "^1.20.2",
     "express": "^4.19.2",
     "form-data": "^4.0.0",
-    "googlethis": "github:lifecodeof/google-this",
     "jsdom": "^24.0.0",
     "natural": "^7.0.5",
     "node-fetch": "^3.3.2",
@@ -22,5 +22,8 @@
     "stopword": "^3.0.1",
     "svg2img": "^1.0.0-beta.2"
   },
-  "type": "module"
+  "type": "module",
+  "overrides": {
+    "yargs": "17.7.3"
+  }
 }

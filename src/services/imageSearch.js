@@ -1,8 +1,8 @@
-import https from 'https';
-import FormData from 'form-data';
 import svg2img from 'svg2img';
-import WordFrequencyAnalyzer from '../utils/wordFrequencyAnalyzer.js';
 import Utils from '../utils/utils.js'
+import { isBlocked, waitForHuman, waitForStableResults, extractResults, buildGuesses } from './googlePage.js';
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 export default class ImageSearch {
     constructor(request, page) {
@@ -14,11 +14,17 @@ export default class ImageSearch {
         this.question = Utils.preprocessText(this.request.body['Prompt']);
         this.language = this.request.body['Language'];
     }
-    
+
     async searchImage() {
         try {
             const binary = await this.getBinaryFromBase64();
-            return await this.callGoogleLens(binary);
+            const mimeType = this.imageType === 'svg+xml' ? 'image/png' : `image/${this.imageType}`;
+
+            await this.openLensResults(binary, mimeType);
+            await waitForStableResults(this.page, 6000);
+
+            const results = await extractResults(this.page);
+            return buildGuesses(results, this.language, this.question);
         } catch (error) {
             throw new Error('Error in searchImage: ' + error.message);
         }
@@ -42,106 +48,48 @@ export default class ImageSearch {
         }
     }
 
-    callGoogleLens(binaryData) {
-        const form = new FormData();
-        form.append('encoded_image', binaryData, 'image.jpg');
-    
-        const options = {
-            hostname: 'lens.google.com',
-            path: '/upload',
-            method: 'POST',
-            headers: form.getHeaders()
-        };
-    
-        return new Promise((resolve, reject) => {
-            const req = https.request(options, (httpRes) => {
-                const chunks = [];
-        
-                httpRes.on('data', (chunk) => {
-                    chunks.push(chunk);
-                });
-        
-                httpRes.on('end', async () => {
-                    try {
-                        const headersUrl = httpRes.headers['location'];
+    // The image is uploaded by the browser itself (form POST to Google Lens), so the upload
+    // carries the bot profile's cookies: Lens then serves real results instead of a captcha.
+    async openLensResults(binary, mimeType) {
+        const page = this.page;
 
-                        const url = new URL(headersUrl);
-                        url.searchParams.set('hl', this.language);
-
-                        const gLensUrl = url.toString();
-    
-                        console.log('Google Lens URL', gLensUrl);
-    
-                        const guesses = await this.getLensResults(gLensUrl);
-                        const associatedSearchesFormat = guesses.associatedSearches.map(str => Utils.preprocessText(str).substring(0, 50));
-
-                        const analyzer = new WordFrequencyAnalyzer();
-                        const calculatedGuesses = analyzer.calculateWordFrequency(guesses.descriptions, this.language, this.question);
-                        const calculatedGuessesValues = calculatedGuesses.map(subArray => subArray[0]);
-                        
-                        const mergedArray = associatedSearchesFormat.concat(calculatedGuessesValues);
-                        const top5words = mergedArray.slice(0, 5);
-    
-                        resolve(top5words);
-                    } catch (err) {
-                        reject(new Error(`Failed to process Google Lens page: ${err}`));
-                    }
-                });
-            });
-
-            req.on('error', (err) => {
-                reject(new Error(`Request failed: ${err}`));
-            });
-        
-            form.pipe(req);
-        });
-    }
-
-    async getLensResults(url) {
-        await this.page.goto(url);
-    
-        const rejectCookiesBtn = "#yDmH0d > c-wiz > div > div > div > div.NIoIEf > div.G4njw > div.AIC7ge > div.CxJub > div.VtwTSb > form:nth-child(1) > div > div > button";
-    
-        if (await this.page.$(rejectCookiesBtn))
-            this.page.$eval(rejectCookiesBtn, form => form.click());
-    
-        return await this.getResultsFromPage(10);
-    }
-
-    async getResultsFromPage(maxResults) {
-        const searchItemClass = ".G19kAf";
-
-        try {
-            await this.page.waitForSelector(searchItemClass, {timeout: 1000});
-        } catch {
-            // Case where page is invalid: reload and try once more
-            await this.page.reload();
-            await this.page.waitForSelector(searchItemClass, {timeout: 1000});
+        if (!/^https:\/\/www\.google\.[a-z.]+\//.test(page.url()) || isBlocked(page)) {
+            await page.goto(`https://www.google.com/?hl=${this.language}`, { waitUntil: 'domcontentloaded' });
+            await waitForHuman(page);
         }
-    
-        let results = {
-            associatedSearches: [],
-            descriptions: []
-        };
-    
-        let associatedSearches = await this.page.$$(".LzliJc");
-        await this.pushResults(associatedSearches, results.associatedSearches, maxResults);
-    
-        if (results.length >= maxResults) return results;
 
-        let descriptions = await this.page.$$(".UAiK1e");
-        await this.pushResults(descriptions, results.descriptions, maxResults);
-    
-        return results;
-    }
+        await page.evaluate((base64, type, language) => {
+            const bin = atob(base64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
 
-    async pushResults(elements, results, maxResults) {
-        if (elements != null) {
-            for (let element of elements) {
-                if (results.length >= maxResults) return;
-                let value = await this.page.evaluate(el => el.textContent, element);
-                results.push(value);
+            const form = document.createElement('form');
+            form.method = 'POST';
+            form.enctype = 'multipart/form-data';
+            form.action = `https://lens.google.com/upload?hl=${encodeURIComponent(language)}`;
+            form.style.display = 'none';
+
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.name = 'encoded_image';
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([bytes], `image.${type.split('/')[1]}`, { type }));
+            input.files = transfer.files;
+
+            form.appendChild(input);
+            document.body.appendChild(form);
+            form.submit();
+        }, binary.toString('base64'), mimeType, this.language);
+
+        let start = Date.now();
+        while (!/vsrid=|lens\.google\.com\/search/.test(page.url())) {
+            if (isBlocked(page)) {
+                await waitForHuman(page);
+                start = Date.now();
             }
+            if (Date.now() - start > 20000)
+                throw new Error('Google Lens did not return a results page');
+            await sleep(100);
         }
     }
 }
